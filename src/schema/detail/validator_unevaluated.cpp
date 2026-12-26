@@ -55,6 +55,7 @@ bool ValidationRun::check_unevaluated_properties(const SchemaNode& node, ValueVi
   }
 
   std::vector<std::string_view> evaluated;
+  evaluated.reserve(instance.size());
   // `checkpoint` marks this node's entry in the annotation log; only
   // annotations from its own subtree may count as evaluated here. Matching is by
   // arena index rather than by location string: it is cheaper, and within one
@@ -69,7 +70,6 @@ bool ValidationRun::check_unevaluated_properties(const SchemaNode& node, ValueVi
       append_names(annotation, evaluated);
     }
   }
-
   bool ok = true;
   std::vector<std::string_view> newly_evaluated;
   for (const ValueView member : instance) {
@@ -97,7 +97,9 @@ bool ValidationRun::check_unevaluated_properties(const SchemaNode& node, ValueVi
     } else {
       ok = check_member(node.unevaluated_properties, member, name, record_errors) && ok;
     }
-    newly_evaluated.push_back(name);
+    if (collect_annotations()) {
+      newly_evaluated.push_back(name);
+    }
   }
 
   if (collect_annotations() && !newly_evaluated.empty()) {

@@ -159,6 +159,19 @@ bool ValidationRun::check_object(const SchemaNode& node, ValueView instance, boo
   std::vector<std::string_view> declared_names;
   std::vector<std::string_view> pattern_names;
   std::vector<std::string_view> additional_names;
+  if (collecting) {
+    // Reserve up front so wide objects do not grow these name lists through
+    // repeated reallocations; each member contributes at most one entry.
+    if (has_properties) {
+      declared_names.reserve(size);
+    }
+    if (has_pattern_properties) {
+      pattern_names.reserve(size);
+    }
+    if (has_keyword(node.present, Keyword::additional_properties)) {
+      additional_names.reserve(size);
+    }
+  }
 
   for (const ValueView member : instance) {
     const std::string_view name = member.key();
