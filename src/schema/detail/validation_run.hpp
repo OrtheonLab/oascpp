@@ -136,8 +136,10 @@ class ValidationRun {
   // copy, and the pointer string is materialised only when it is needed.
   oascpp::detail::SmallVector<LocationToken, 32> instance_tokens_;
   // Flat annotation log. Truncated to a checkpoint whenever a node fails, so a
-  // failed branch leaves nothing behind for unevaluated* to read.
-  std::vector<Annotation> annotations_;
+  // failed branch leaves nothing behind for unevaluated* to read. Keeping a
+  // couple of entries inline avoids heap growth on small flag-mode runs that
+  // only need annotations for unevaluated* bookkeeping.
+  oascpp::detail::SmallVector<Annotation, 2> annotations_;
   // Arenas for synthesised instances (currently only propertyNames names). Kept
   // until the run ends rather than freed after each check, because ValueViews into
   // them are passed down the recursion and proving that no view outlives the call
