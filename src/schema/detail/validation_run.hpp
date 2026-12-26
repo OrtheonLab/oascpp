@@ -73,7 +73,7 @@ class ValidationRun {
                                     std::size_t checkpoint, bool pattern_properties_unavailable);
   bool check_unevaluated_items(const SchemaNode& node, ValueView instance, bool record_errors, std::size_t checkpoint);
 
-  [[nodiscard]] SchemaId find_property(const SchemaRun& run, std::string_view key) const;
+  [[nodiscard]] const MemberEntry* find_property(const SchemaNode& node, std::string_view key) const noexcept;
   [[nodiscard]] static std::uint32_t find_required_index(const CompiledSchema& schema, const SchemaRun& run,
                                                          std::string_view key) noexcept;
   [[nodiscard]] bool property_has_access_flag(const SchemaNode& node, std::string_view prop_name,
@@ -94,10 +94,10 @@ class ValidationRun {
   // --- annotations --------------------------------------------------------
 
   // False only for the flag format on schemas without unevaluated* keywords.
-  [[nodiscard]] bool collect_annotations() const noexcept;
+  [[nodiscard]] bool collect_annotations() const noexcept { return collect_annotations_; }
 
   // True when access mode is active and the graph carries readOnly/writeOnly.
-  [[nodiscard]] bool collect_access_annotations() const noexcept;
+  [[nodiscard]] bool collect_access_annotations() const noexcept { return collect_access_annotations_; }
 
   void emit(std::string_view keyword, ValueView instance, AnnotationValue value);
 
@@ -112,6 +112,11 @@ class ValidationRun {
 
   const CompiledSchema& schema_;
   const ValidationOptions& options_;
+  // Run-invariant predicates cached once at construction instead of re-reading
+  // options and graph flags at every node and member.
+  bool collect_annotations_ = false;
+  bool collect_access_annotations_ = false;
+  bool track_dynamic_scope_ = false;
   ValidationResult result_;
   // Number of unavailable evaluations encountered so far. Counted (not a flag)
   // so speculative composition branches can snapshot and roll back the count

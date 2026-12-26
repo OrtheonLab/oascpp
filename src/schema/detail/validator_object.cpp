@@ -108,8 +108,8 @@ bool ValidationRun::property_has_access_flag(const SchemaNode& node, std::string
   if (!has_keyword(node.present, Keyword::properties)) {
     return false;
   }
-  const SchemaId id = find_property(node.properties, prop_name);
-  return id != no_schema && schema_has_access_flag(id, access_keyword, 0);
+  const MemberEntry* entry = find_property(node, prop_name);
+  return entry != nullptr && schema_has_access_flag(entry->schema, access_keyword, 0);
 }
 
 bool ValidationRun::check_object(const SchemaNode& node, ValueView instance, bool record_errors,
@@ -163,27 +163,34 @@ bool ValidationRun::check_object(const SchemaNode& node, ValueView instance, boo
   for (const ValueView member : instance) {
     const std::string_view name = member.key();
     bool member_patterns_unavailable = false;
-    if (has_required && seen_count < node.required.count) {
-      const std::uint32_t req_index = find_required_index(schema_, node.required, name);
-      if (req_index < node.required.count) {
-        const std::uint32_t word = req_index >> 6;
-        const std::uint64_t bit = std::uint64_t{1} << (req_index & 63u);
-        // A duplicate member name must not count twice towards seen_count.
-        if ((seen_required[word] & bit) == 0) {
-          seen_required[word] |= bit;
-          ++seen_count;
-        }
-      }
-    }
+    const MemberEntry* declared_entry = nullptr;
     bool covered = false;
     if (has_properties) {
-      const SchemaId declared = find_property(node.properties, name);
-      if (declared != no_schema) {
+      declared_entry = find_property(node, name);
+      if (declared_entry != nullptr) {
         covered = true;
         if (collecting) {
           declared_names.push_back(name);
         }
-        ok = check_member(declared, member, name, record_errors) && ok;
+        ok = check_member(declared_entry->schema, member, name, record_errors) && ok;
+      }
+    }
+    if (has_required && seen_count < node.required.count) {
+      std::uint32_t req_index = node.required.count;
+      if (declared_entry != nullptr) {
+        // A declared property either carries its precomputed required index or
+        // is known not to be required; only undeclared names need a search.
+        req_index = declared_entry->required_index;
+      } else {
+        req_index = find_required_index(schema_, node.required, name);
+      }
+      if (req_index < node.required.count) {
+        const std::uint32_t word = req_index >> 6;
+        const std::uint64_t bit = std::uint64_t{1} << (req_index & 63u);
+        if ((seen_required[word] & bit) == 0) {
+          seen_required[word] |= bit;
+          ++seen_count;
+        }
       }
     }
     if (has_pattern_properties) {

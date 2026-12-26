@@ -138,6 +138,7 @@ class CompiledSchema {
 
   [[nodiscard]] bool has_unevaluated_keywords() const noexcept { return has_unevaluated_keywords_; }
   [[nodiscard]] bool has_access_keywords() const noexcept { return has_access_keywords_; }
+  [[nodiscard]] bool has_dynamic_dispatch() const noexcept { return has_dynamic_dispatch_; }
 
   /**
    * @brief Returns all unique regex patterns referenced by `pattern` and
@@ -253,6 +254,8 @@ class CompiledSchema {
   std::vector<detail::SchemaResource> resources_;
   std::vector<SchemaId> subschemas_;
   std::vector<detail::MemberEntry> members_;
+  // Open-addressing table per wide property map: slot holds member index + 1, 0 is empty.
+  std::vector<std::uint32_t> property_slots_;
   std::vector<detail::NameEntry> names_;
   std::vector<detail::DependentEntry> dependents_;
   std::vector<detail::AnnotationEntry> annotation_pool_;
@@ -261,6 +264,7 @@ class CompiledSchema {
   std::shared_ptr<const regex::detail::CompiledTable> regex_table_;
   bool has_unevaluated_keywords_ = false;
   bool has_access_keywords_ = false;
+  bool has_dynamic_dispatch_ = false;
   std::uint16_t vocabularies_ = 0;
 };
 

@@ -97,6 +97,7 @@ class SchemaCompiler {
   [[nodiscard]] bool find_dynamic_anchor(ResourceId resource, std::string_view name, DocumentRef& out_target) const;
   void finalize_resources();
   void resolve_pending_references();
+  void mark_recursive_nodes();
 
   // --- reference resolution ----------------------------------------------
 

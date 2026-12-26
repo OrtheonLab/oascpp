@@ -148,7 +148,10 @@ class SmallVector {
     on_heap_ = true;
   }
 
-  std::array<T, N> inline_{};
+  // Elements past size_ are never read, so the inline storage is deliberately
+  // left default-initialised: zero-filling it on every construction was a
+  // measurable cost for per-call stacks (ValidationRun, decode scratch).
+  std::array<T, N> inline_;
   std::vector<T> heap_;
   std::size_t size_ = 0;
   bool on_heap_ = false;
