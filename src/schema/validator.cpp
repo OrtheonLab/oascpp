@@ -48,7 +48,11 @@ std::size_t utf8_length(std::string_view text) noexcept {
 }
 
 ValidationRun::ValidationRun(const CompiledSchema& schema, const ValidationOptions& options)
-    : schema_(schema), options_(options) {}
+    : schema_(schema),
+      options_(options),
+      collect_annotations_(options.output_format != OutputFormat::flag || schema.has_unevaluated_keywords()),
+      collect_access_annotations_(options.access_mode != AccessMode::none && schema.has_access_keywords()),
+      track_dynamic_scope_(schema.has_dynamic_dispatch()) {}
 
 // Three preconditions are reported as diagnostics instead of being asserted:
 // an invalid compiled graph, an entry id from a different graph, and an empty
@@ -94,17 +98,6 @@ EvaluationResult ValidationRun::execute_evaluate(SchemaId entry, ValueView insta
     evaluation.output = build_output_tree(evaluation.validation, evaluation.annotations);
   }
   return evaluation;
-}
-
-// `flag` output normally skips the log entirely. The exception is a graph that
-// contains unevaluated* keywords: those are evaluated at runtime from the log, so
-// the log has to be collected even though the caller asked for no output.
-bool ValidationRun::collect_annotations() const noexcept {
-  return options_.output_format != OutputFormat::flag || schema_.has_unevaluated_keywords();
-}
-
-bool ValidationRun::collect_access_annotations() const noexcept {
-  return options_.access_mode != AccessMode::none && schema_.has_access_keywords();
 }
 
 // Locations are the expensive part of an annotation, so they are built here and
@@ -183,7 +176,9 @@ bool ValidationRun::check(SchemaId id, ValueView instance, bool record_errors) {
   schema_stack_.push_back(id);
   // Push only on a resource change: consecutive subschemas of the same resource
   // must not each extend the dynamic scope, or $dynamicRef would see duplicates.
-  const bool entered_resource = dynamic_scope_.empty() || dynamic_scope_.back() != node.resource_id;
+  // Graphs without dynamic dispatch never read the scope at all.
+  const bool entered_resource =
+      track_dynamic_scope_ && (dynamic_scope_.empty() || dynamic_scope_.back() != node.resource_id);
   if (entered_resource) {
     dynamic_scope_.push_back(node.resource_id);
   }
@@ -198,20 +193,24 @@ bool ValidationRun::check(SchemaId id, ValueView instance, bool record_errors) {
   }
 
   // A repeated schema/instance pair on the active path is a recursive cycle.
-  const std::pair<SchemaId, std::uint32_t> visit(id, instance.index());
-  for (const auto& active : active_) {
-    if (active == visit) {
-      // Nothing has been emitted since `checkpoint` was taken, so unlike the
-      // depth-limit branch above, this return needs no rollback; the resize there
-      // is a no-op kept for symmetry with the failure path.
-      if (entered_resource) {
-        dynamic_scope_.pop_back();
+  // Nodes that cannot repeat on any path (the common DAG case) skip this
+  // bookkeeping entirely.
+  const bool track_active = (node.flags & schema_flag_may_repeat) != 0;
+  if (track_active) {
+    const std::pair<SchemaId, std::uint32_t> visit(id, instance.index());
+    for (const auto& active : active_) {
+      if (active == visit) {
+        // Nothing has been emitted since `checkpoint` was taken, so unlike the
+        // depth-limit branch above, this return needs no rollback.
+        if (entered_resource) {
+          dynamic_scope_.pop_back();
+        }
+        schema_stack_.pop_back();
+        return true;
       }
-      schema_stack_.pop_back();
-      return true;
     }
+    active_.push_back(visit);
   }
-  active_.push_back(visit);
   ++depth_;
 
   bool ok = true;
@@ -223,7 +222,9 @@ bool ValidationRun::check(SchemaId id, ValueView instance, bool record_errors) {
   }
 
   --depth_;
-  active_.pop_back();
+  if (track_active) {
+    active_.pop_back();
+  }
   if (entered_resource) {
     dynamic_scope_.pop_back();
   }
@@ -293,7 +294,7 @@ ErrorPath ValidationRun::make_schema_path(std::string_view pointer) {
 bool ValidationRun::check_node(const SchemaNode& node, ValueView instance, bool record_errors) {
   const std::size_t node_checkpoint = annotations_.size();
   bool ok = true;
-  if (collect_annotations() || collect_access_annotations()) {
+  if (node.annotations.count != 0 && (collect_annotations_ || collect_access_annotations_)) {
     emit_node_annotations(node, instance);
   }
   if (has_keyword(node.present, Keyword::ref)) {
@@ -319,24 +320,24 @@ bool ValidationRun::check_node(const SchemaNode& node, ValueView instance, bool 
 
   // Mask guards save the cross-TU call for keyword families a node never uses;
   // ordinary nodes typically enable only one or two of them.
-  constexpr std::uint64_t number_mask =
-      keyword_bit(Keyword::multiple_of) | keyword_bit(Keyword::maximum) | keyword_bit(Keyword::exclusive_maximum) |
-      keyword_bit(Keyword::minimum) | keyword_bit(Keyword::exclusive_minimum) | keyword_bit(Keyword::format);
+  constexpr std::uint64_t number_mask = keyword_bit(Keyword::multiple_of) | keyword_bit(Keyword::maximum) |
+                                        keyword_bit(Keyword::exclusive_maximum) | keyword_bit(Keyword::minimum) |
+                                        keyword_bit(Keyword::exclusive_minimum) | keyword_bit(Keyword::format);
   constexpr std::uint64_t string_mask = keyword_bit(Keyword::max_length) | keyword_bit(Keyword::min_length) |
                                         keyword_bit(Keyword::pattern) | keyword_bit(Keyword::format);
-  constexpr std::uint64_t array_mask =
-      keyword_bit(Keyword::max_items) | keyword_bit(Keyword::min_items) | keyword_bit(Keyword::unique_items) |
-      keyword_bit(Keyword::max_contains) | keyword_bit(Keyword::min_contains) | keyword_bit(Keyword::items) |
-      keyword_bit(Keyword::prefix_items) | keyword_bit(Keyword::contains);
+  constexpr std::uint64_t array_mask = keyword_bit(Keyword::max_items) | keyword_bit(Keyword::min_items) |
+                                       keyword_bit(Keyword::unique_items) | keyword_bit(Keyword::max_contains) |
+                                       keyword_bit(Keyword::min_contains) | keyword_bit(Keyword::items) |
+                                       keyword_bit(Keyword::prefix_items) | keyword_bit(Keyword::contains);
   constexpr std::uint64_t object_mask =
       keyword_bit(Keyword::max_properties) | keyword_bit(Keyword::min_properties) | keyword_bit(Keyword::required) |
       keyword_bit(Keyword::dependent_required) | keyword_bit(Keyword::dependent_schemas) |
       keyword_bit(Keyword::properties) | keyword_bit(Keyword::pattern_properties) |
       keyword_bit(Keyword::additional_properties) | keyword_bit(Keyword::property_names);
-  constexpr std::uint64_t composition_mask =
-      keyword_bit(Keyword::all_of) | keyword_bit(Keyword::any_of) | keyword_bit(Keyword::one_of) |
-      keyword_bit(Keyword::not_schema) | keyword_bit(Keyword::if_schema) | keyword_bit(Keyword::then_schema) |
-      keyword_bit(Keyword::else_schema);
+  constexpr std::uint64_t composition_mask = keyword_bit(Keyword::all_of) | keyword_bit(Keyword::any_of) |
+                                             keyword_bit(Keyword::one_of) | keyword_bit(Keyword::not_schema) |
+                                             keyword_bit(Keyword::if_schema) | keyword_bit(Keyword::then_schema) |
+                                             keyword_bit(Keyword::else_schema);
   constexpr std::uint64_t values_mask = keyword_bit(Keyword::enum_values) | keyword_bit(Keyword::const_value);
   constexpr std::uint64_t unevaluated_mask =
       keyword_bit(Keyword::unevaluated_properties) | keyword_bit(Keyword::unevaluated_items);

@@ -199,13 +199,14 @@ bool ValidationRun::check_member(SchemaId id, ValueView value, std::string_view 
   LocationToken token;
   token.key = name;
   instance_tokens_.push_back(token);
-  const std::size_t member_checkpoint = annotations_.size();
+  const bool check_access = collect_access_annotations_;
+  const std::size_t member_checkpoint = check_access ? annotations_.size() : 0;
   bool ok = check(id, value, record_errors);
   // Access enforcement only looks at the annotations this member produced (the
   // window from member_checkpoint), and only when the member itself validated:
   // reporting "read-only property present" for an already-invalid member would
   // bury the real error.
-  if (ok && collect_access_annotations()) {
+  if (ok && check_access) {
     const bool request = options_.access_mode == AccessMode::request;
     const std::string_view keyword = request ? "readOnly" : "writeOnly";
     for (std::size_t index = member_checkpoint; index < annotations_.size(); ++index) {

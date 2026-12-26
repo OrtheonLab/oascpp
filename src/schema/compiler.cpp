@@ -467,6 +467,7 @@ Result<CompiledSchema> SchemaCompileSession::finish() && {
   if (impl_->compiler.failed_) {
     return Error{impl_->compiler.error_code_, std::move(impl_->compiler.error_message_)};
   }
+  impl_->compiler.mark_recursive_nodes();
   if (impl_->compiler.schema_.root_ != no_schema) {
     const ResourceId root_resource = impl_->compiler.schema_.nodes_[impl_->compiler.schema_.root_].resource_id;
     impl_->compiler.schema_.profile_ = impl_->compiler.schema_.resource_profile(root_resource);
@@ -485,6 +486,108 @@ Result<CompiledSchema> SchemaCompileSession::finish() && {
     }
   }
   return std::move(schema);
+}
+
+// Marks nodes that can be revisited on a single instance path. The graph is
+// almost always a DAG; in that case every node clears active_ tracking in the
+// validator. Kahn peeling leaves exactly the nodes on or downstream of a cycle,
+// which is a safe over-approximation for cycle detection. Dynamic dispatch is
+// treated as fully recursive because the runtime target is chosen from the
+// resource scope, not the static edge.
+void SchemaCompiler::mark_recursive_nodes() {
+  CompiledSchema& schema = schema_;
+  bool dynamic_dispatch = false;
+  for (const SchemaNode& node : schema.nodes_) {
+    if ((node.flags & schema_flag_dynamic_dispatch) != 0) {
+      dynamic_dispatch = true;
+      break;
+    }
+  }
+  schema.has_dynamic_dispatch_ = dynamic_dispatch;
+  if (dynamic_dispatch) {
+    for (SchemaNode& node : schema.nodes_) {
+      node.flags |= detail::schema_flag_may_repeat;
+    }
+    return;
+  }
+  const std::size_t count = schema.nodes_.size();
+  if (count == 0) {
+    return;
+  }
+  const auto add_target = [count](std::vector<SchemaId>& targets, std::vector<std::uint32_t>& indegree,
+                                  SchemaId target) {
+    if (target < count) {
+      targets.push_back(target);
+      ++indegree[target];
+    }
+  };
+  const auto add_run = [&](std::vector<SchemaId>& targets, std::vector<std::uint32_t>& indegree, const SchemaRun& run) {
+    for (std::uint32_t index = 0; index < run.count; ++index) {
+      add_target(targets, indegree, schema.subschemas_[static_cast<std::size_t>(run.off) + index]);
+    }
+  };
+
+  std::vector<std::uint32_t> offsets(count + 1, 0);
+  std::vector<std::uint32_t> indegree(count, 0);
+  std::vector<SchemaId> targets;
+  targets.reserve(count * 2);
+  for (std::size_t index = 0; index < count; ++index) {
+    offsets[index] = static_cast<std::uint32_t>(targets.size());
+    const SchemaNode& node = schema.nodes_[index];
+    add_target(targets, indegree, node.ref);
+    add_target(targets, indegree, node.dynamic_ref);
+    add_target(targets, indegree, node.not_schema);
+    add_target(targets, indegree, node.if_schema);
+    add_target(targets, indegree, node.then_schema);
+    add_target(targets, indegree, node.else_schema);
+    add_target(targets, indegree, node.items);
+    add_target(targets, indegree, node.contains);
+    add_target(targets, indegree, node.additional_properties);
+    add_target(targets, indegree, node.property_names);
+    add_target(targets, indegree, node.unevaluated_properties);
+    add_target(targets, indegree, node.unevaluated_items);
+    add_run(targets, indegree, node.all_of);
+    add_run(targets, indegree, node.any_of);
+    add_run(targets, indegree, node.one_of);
+    add_run(targets, indegree, node.prefix_items);
+    for (std::uint32_t member = 0; member < node.properties.count; ++member) {
+      add_target(targets, indegree, schema.members_[static_cast<std::size_t>(node.properties.off) + member].schema);
+    }
+    for (std::uint32_t member = 0; member < node.pattern_properties.count; ++member) {
+      add_target(targets, indegree,
+                 schema.members_[static_cast<std::size_t>(node.pattern_properties.off) + member].schema);
+    }
+    for (std::uint32_t dependent = 0; dependent < node.dependent_schemas.count; ++dependent) {
+      const DependentEntry& entry =
+          schema.dependents_[static_cast<std::size_t>(node.dependent_schemas.off) + dependent];
+      add_run(targets, indegree, entry.run);
+    }
+  }
+  offsets[count] = static_cast<std::uint32_t>(targets.size());
+
+  std::vector<SchemaId> queue;
+  queue.reserve(count);
+  for (std::size_t index = 0; index < count; ++index) {
+    if (indegree[index] == 0) {
+      queue.push_back(static_cast<SchemaId>(index));
+    }
+  }
+  std::vector<std::uint8_t> removed(count, 0);
+  for (std::size_t head = 0; head < queue.size(); ++head) {
+    const SchemaId current = queue[head];
+    removed[current] = 1;
+    for (std::uint32_t edge = offsets[current]; edge < offsets[current + 1]; ++edge) {
+      const SchemaId target = targets[edge];
+      if (--indegree[target] == 0) {
+        queue.push_back(target);
+      }
+    }
+  }
+  for (std::size_t index = 0; index < count; ++index) {
+    if (removed[index] == 0) {
+      schema.nodes_[index].flags |= detail::schema_flag_may_repeat;
+    }
+  }
 }
 
 void SchemaCompiler::resolve_pending_references() {

@@ -103,6 +103,10 @@ enum SchemaFlags : std::uint8_t {
   schema_flag_none = 0,
   schema_flag_false = 1u << 0,
   schema_flag_dynamic_dispatch = 1u << 1,
+  // Set when this node can be revisited on one instance path (it lies on or
+  // downstream of a cycle in the schema graph, or the graph uses dynamic
+  // dispatch). Nodes without the flag skip active_ bookkeeping entirely.
+  schema_flag_may_repeat = 1u << 2,
 };
 
 struct SchemaRun {

@@ -149,7 +149,9 @@ class ValueView {
    */
   constexpr ValueView(const ParsedDocument* doc, std::uint32_t index) noexcept : doc_(doc), index_(index) {}
 
-  [[nodiscard]] bool valid() const noexcept;
+  // Kept inline: every validation step reads the node type and validity, and a
+  // cross-TU call for a two-load predicate was visible in profiles.
+  [[nodiscard]] bool valid() const noexcept { return doc_ != nullptr && index_ < doc_->nodes_.size(); }
 
   /** @brief Arena index, stable for the document lifetime and usable as a memoisation key. */
   [[nodiscard]] std::uint32_t index() const noexcept { return index_; }
@@ -168,17 +170,46 @@ class ValueView {
 
   // Preconditions are documented rather than enforced: callers check type()
   // first. Accessors on a mismatched type return a zero value.
-  [[nodiscard]] bool as_boolean() const noexcept;
+  [[nodiscard]] bool as_boolean() const noexcept {
+    return valid() && node().type == ValueType::boolean && node().scalar != 0;
+  }
   [[nodiscard]] std::int64_t as_integer() const noexcept;
   [[nodiscard]] double as_double() const noexcept;
   [[nodiscard]] NumberView as_number() const noexcept;
-  [[nodiscard]] std::string_view as_string() const noexcept;
+  [[nodiscard]] std::string_view as_string() const noexcept {
+    if (!valid()) {
+      return {};
+    }
+    const detail::Node& current = node();
+    if (current.type != ValueType::string) {
+      return {};
+    }
+    return std::string_view(doc_->chars_.data() + current.text_off, current.text_len);
+  }
 
   /** @brief Member name when reached by iterating an object; empty at the root and for array elements. */
-  [[nodiscard]] std::string_view key() const noexcept;
+  [[nodiscard]] std::string_view key() const noexcept {
+    if (!valid()) {
+      return {};
+    }
+    const detail::Node& current = node();
+    if (current.key_len == 0) {
+      return {};
+    }
+    return std::string_view(doc_->chars_.data() + current.key_off, current.key_len);
+  }
 
-  [[nodiscard]] std::size_t size() const noexcept;
-  [[nodiscard]] bool empty() const noexcept;
+  [[nodiscard]] std::size_t size() const noexcept {
+    if (!valid()) {
+      return 0;
+    }
+    const detail::Node& current = node();
+    if (current.type != ValueType::array && current.type != ValueType::object) {
+      return 0;
+    }
+    return current.child_count;
+  }
+  [[nodiscard]] bool empty() const noexcept { return size() == 0; }
 
   /**
    * @brief Returns the array element at @p index.
@@ -211,7 +242,7 @@ class ValueView {
   friend bool operator!=(const ValueView& lhs, const ValueView& rhs) noexcept;
 
  private:
-  [[nodiscard]] const detail::Node& node() const noexcept;
+  [[nodiscard]] const detail::Node& node() const noexcept { return doc_->nodes_[index_]; }
   [[nodiscard]] ValueView child_at(std::size_t position) const noexcept;
 
   const ParsedDocument* doc_ = nullptr;

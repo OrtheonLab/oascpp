@@ -183,50 +183,9 @@ std::size_t ParsedDocument::node_count() const noexcept { return nodes_.size(); 
 
 bool ParsedDocument::empty() const noexcept { return nodes_.empty(); }
 
-bool ValueView::valid() const noexcept { return doc_ != nullptr && index_ < doc_->nodes_.size(); }
-
-bool ValueView::as_boolean() const noexcept {
-  return valid() && node().type == ValueType::boolean && node().scalar != 0;
-}
-
 std::int64_t ValueView::as_integer() const noexcept { return as_number().as_signed; }
 
 double ValueView::as_double() const noexcept { return as_number().as_real; }
-
-std::string_view ValueView::as_string() const noexcept {
-  if (!valid()) {
-    return {};
-  }
-  const detail::Node& current = node();
-  if (current.type != ValueType::string) {
-    return {};
-  }
-  return std::string_view(doc_->chars_.data() + current.text_off, current.text_len);
-}
-
-std::string_view ValueView::key() const noexcept {
-  if (!valid()) {
-    return {};
-  }
-  const detail::Node& current = node();
-  if (current.key_len == 0) {
-    return {};
-  }
-  return std::string_view(doc_->chars_.data() + current.key_off, current.key_len);
-}
-
-std::size_t ValueView::size() const noexcept {
-  if (!valid()) {
-    return 0;
-  }
-  const detail::Node& current = node();
-  if (current.type != ValueType::array && current.type != ValueType::object) {
-    return 0;
-  }
-  return current.child_count;
-}
-
-bool ValueView::empty() const noexcept { return size() == 0; }
 
 ValueView ValueView::at(std::size_t position) const noexcept {
   if (!valid()) {
@@ -311,8 +270,6 @@ bool operator==(const ValueView& lhs, const ValueView& rhs) noexcept {
 }
 
 bool operator!=(const ValueView& lhs, const ValueView& rhs) noexcept { return !(lhs == rhs); }
-
-const detail::Node& ValueView::node() const noexcept { return doc_->nodes_[index_]; }
 
 ValueView ValueView::child_at(std::size_t position) const noexcept {
   const detail::Node& current = node();

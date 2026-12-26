@@ -138,6 +138,7 @@ class CompiledSchema {
 
   [[nodiscard]] bool has_unevaluated_keywords() const noexcept { return has_unevaluated_keywords_; }
   [[nodiscard]] bool has_access_keywords() const noexcept { return has_access_keywords_; }
+  [[nodiscard]] bool has_dynamic_dispatch() const noexcept { return has_dynamic_dispatch_; }
 
   /**
    * @brief Returns all unique regex patterns referenced by `pattern` and
@@ -263,6 +264,7 @@ class CompiledSchema {
   std::shared_ptr<const regex::detail::CompiledTable> regex_table_;
   bool has_unevaluated_keywords_ = false;
   bool has_access_keywords_ = false;
+  bool has_dynamic_dispatch_ = false;
   std::uint16_t vocabularies_ = 0;
 };
 

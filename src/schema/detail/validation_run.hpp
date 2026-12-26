@@ -94,10 +94,10 @@ class ValidationRun {
   // --- annotations --------------------------------------------------------
 
   // False only for the flag format on schemas without unevaluated* keywords.
-  [[nodiscard]] bool collect_annotations() const noexcept;
+  [[nodiscard]] bool collect_annotations() const noexcept { return collect_annotations_; }
 
   // True when access mode is active and the graph carries readOnly/writeOnly.
-  [[nodiscard]] bool collect_access_annotations() const noexcept;
+  [[nodiscard]] bool collect_access_annotations() const noexcept { return collect_access_annotations_; }
 
   void emit(std::string_view keyword, ValueView instance, AnnotationValue value);
 
@@ -112,6 +112,11 @@ class ValidationRun {
 
   const CompiledSchema& schema_;
   const ValidationOptions& options_;
+  // Run-invariant predicates cached once at construction instead of re-reading
+  // options and graph flags at every node and member.
+  bool collect_annotations_ = false;
+  bool collect_access_annotations_ = false;
+  bool track_dynamic_scope_ = false;
   ValidationResult result_;
   // Number of unavailable evaluations encountered so far. Counted (not a flag)
   // so speculative composition branches can snapshot and roll back the count
