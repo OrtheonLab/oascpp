@@ -74,87 +74,6 @@ std::uint32_t decode_utf8(std::string_view text, std::size_t& position) noexcept
   return code_point;
 }
 
-/** @brief Per-thread scratch space, so matching allocates nothing after the first call. */
-struct Scratch {
-  std::vector<std::uint32_t> code_points;
-  std::vector<std::uint32_t> seen;
-  std::vector<std::uint32_t> consuming;
-  std::vector<std::uint32_t> carried;
-  std::vector<std::uint32_t> stack;
-};
-
-Scratch& scratch() {
-  thread_local Scratch value;
-  return value;
-}
-
-/** @brief Expands one epsilon closure, collecting the instructions that consume input. */
-class Expander {
- public:
-  Expander(const RegexProgram& program, Scratch& scratch, std::uint32_t stamp, std::size_t position)
-      : program_(program), scratch_(scratch), stamp_(stamp), position_(position) {}
-
-  void add(std::uint32_t entry) noexcept {
-    scratch_.stack.push_back(entry);
-    while (!scratch_.stack.empty()) {
-      const std::uint32_t index = scratch_.stack.back();
-      scratch_.stack.pop_back();
-      if (index >= program_.code.size() || scratch_.seen[index] == stamp_) {
-        continue;
-      }
-      scratch_.seen[index] = stamp_;
-      const RegexInsn& insn = program_.code[index];
-      switch (insn.op) {
-        case RegexOp::match:
-          matched_ = true;
-          break;
-        case RegexOp::jump:
-          scratch_.stack.push_back(insn.a);
-          break;
-        case RegexOp::split:
-          scratch_.stack.push_back(insn.b);
-          scratch_.stack.push_back(insn.a);
-          break;
-        case RegexOp::assert_begin:
-          if (position_ == 0) {
-            scratch_.stack.push_back(index + 1);
-          }
-          break;
-        case RegexOp::assert_end:
-          if (position_ == scratch_.code_points.size()) {
-            scratch_.stack.push_back(index + 1);
-          }
-          break;
-        case RegexOp::assert_word_boundary:
-        case RegexOp::assert_not_word_boundary: {
-          const bool before = position_ > 0 && is_word_code_point(scratch_.code_points[position_ - 1]);
-          const bool after =
-              position_ < scratch_.code_points.size() && is_word_code_point(scratch_.code_points[position_]);
-          const bool boundary = before != after;
-          if (boundary == (insn.op == RegexOp::assert_word_boundary)) {
-            scratch_.stack.push_back(index + 1);
-          }
-          break;
-        }
-        case RegexOp::character:
-        case RegexOp::character_class:
-        case RegexOp::any:
-          scratch_.consuming.push_back(index);
-          break;
-      }
-    }
-  }
-
-  [[nodiscard]] bool matched() const noexcept { return matched_; }
-
- private:
-  const RegexProgram& program_;
-  Scratch& scratch_;
-  std::uint32_t stamp_;
-  std::size_t position_;
-  bool matched_ = false;
-};
-
 /** @brief True when the consuming instruction accepts code_point. */
 bool accepts(const RegexProgram& program, const RegexInsn& insn, std::uint32_t code_point) noexcept {
   switch (insn.op) {
@@ -169,32 +88,196 @@ bool accepts(const RegexProgram& program, const RegexInsn& insn, std::uint32_t c
   }
 }
 
+/** @brief Per-thread scratch space, so matching allocates nothing after the first call. */
+struct Scratch {
+  std::vector<std::uint32_t> code_points;
+  std::vector<std::uint32_t> seen;
+  std::vector<std::uint32_t> carried;
+  std::vector<std::uint32_t> next_carried;
+  std::vector<std::uint32_t> stack;
+  // Monotonic visit stamp reused across calls. Only a 32-bit wraparound (or a
+  // larger program) ever touches the seen array again.
+  std::uint32_t stamp = 0;
+};
+
+Scratch& scratch() {
+  thread_local Scratch value;
+  return value;
+}
+
+/**
+ * @brief Expands one epsilon closure and advances consuming states in one pass.
+ *
+ * While walking the closure, each consuming instruction is tested directly against
+ * the next code point; accepted states are written to next_carried. This removes
+ * the separate consuming list and the second pass over it.
+ */
+class Expander {
+ public:
+  static constexpr std::size_t inline_capacity = 64;
+
+  Expander(const RegexProgram& program, Scratch& scratch, std::uint32_t stamp, std::size_t position, bool has_next,
+           std::uint32_t next_code_point)
+      : program_(program),
+        scratch_(scratch),
+        stamp_(stamp),
+        position_(position),
+        next_code_point_(next_code_point),
+        has_next_(has_next) {}
+
+  void add(std::uint32_t entry) noexcept {
+    push(entry);
+    const std::size_t code_size = program_.code.size();
+    const RegexInsn* const code = program_.code.data();
+    std::uint32_t* const seen = scratch_.seen.data();
+    const std::size_t length = scratch_.code_points.size();
+    while (!stack_empty()) {
+      std::uint32_t index = pop();
+      for (;;) {
+        if (index >= code_size || seen[index] == stamp_) {
+          break;
+        }
+        seen[index] = stamp_;
+        const RegexInsn& insn = code[index];
+        switch (insn.op) {
+          case RegexOp::match:
+            matched_ = true;
+            top_ = 0;
+            scratch_.stack.clear();
+            return;
+          case RegexOp::jump:
+            // Tail-chain jumps without a push/pop round trip.
+            index = insn.a;
+            continue;
+          case RegexOp::split:
+            push(insn.b);
+            index = insn.a;
+            continue;
+          case RegexOp::assert_begin:
+            if (position_ == 0) {
+              index = index + 1;
+              continue;
+            }
+            break;
+          case RegexOp::assert_end:
+            if (position_ == length) {
+              index = index + 1;
+              continue;
+            }
+            break;
+          case RegexOp::assert_word_boundary:
+          case RegexOp::assert_not_word_boundary: {
+            const bool before = position_ > 0 && is_word_code_point(scratch_.code_points[position_ - 1]);
+            const bool after = position_ < length && is_word_code_point(scratch_.code_points[position_]);
+            const bool boundary = before != after;
+            if (boundary == (insn.op == RegexOp::assert_word_boundary)) {
+              index = index + 1;
+              continue;
+            }
+            break;
+          }
+          case RegexOp::character:
+          case RegexOp::character_class:
+          case RegexOp::any:
+            if (has_next_ && accepts(program_, insn, next_code_point_)) {
+              scratch_.next_carried.push_back(index + 1);
+            }
+            break;
+        }
+        break;
+      }
+    }
+  }
+
+  [[nodiscard]] bool matched() const noexcept { return matched_; }
+
+ private:
+  void push(std::uint32_t index) noexcept {
+    if (top_ < inline_capacity) {
+      inline_stack_[top_++] = index;
+    } else {
+      scratch_.stack.push_back(index);
+    }
+  }
+
+  [[nodiscard]] bool stack_empty() const noexcept { return top_ == 0 && scratch_.stack.empty(); }
+
+  [[nodiscard]] std::uint32_t pop() noexcept {
+    if (!scratch_.stack.empty()) {
+      const std::uint32_t value = scratch_.stack.back();
+      scratch_.stack.pop_back();
+      return value;
+    }
+    return inline_stack_[--top_];
+  }
+
+  const RegexProgram& program_;
+  Scratch& scratch_;
+  std::uint32_t stamp_;
+  std::size_t position_;
+  std::uint32_t next_code_point_;
+  std::uint32_t inline_stack_[inline_capacity];
+  std::size_t top_ = 0;
+  bool has_next_ = false;
+  bool matched_ = false;
+};
+
 // Simulation body. Kept separate from regex_search() so the noexcept wrapper
 // can catch allocation failures when exceptions are enabled and call the body
 // directly in `-fno-exceptions` builds.
 bool regex_search_impl(const RegexProgram& program, std::string_view candidate) {
   Scratch& scratch_state = scratch();
+  const std::size_t code_size = program.code.size();
+  if (scratch_state.seen.size() < code_size) {
+    scratch_state.seen.resize(code_size, 0);
+  }
+  if (scratch_state.stack.capacity() < code_size) {
+    scratch_state.stack.reserve(code_size);
+  }
+  if (scratch_state.carried.capacity() < code_size) {
+    scratch_state.carried.reserve(code_size);
+  }
+  if (scratch_state.next_carried.capacity() < code_size) {
+    scratch_state.next_carried.reserve(code_size);
+  }
+
+  // Single pass: ASCII bytes are already their own code points, and only the
+  // rare non-ASCII byte takes the full UTF-8 decoder.
   scratch_state.code_points.clear();
-  for (std::size_t position = 0; position < candidate.size();) {
-    scratch_state.code_points.push_back(decode_utf8(candidate, position));
+  std::size_t position = 0;
+  while (position < candidate.size()) {
+    const auto byte = static_cast<unsigned char>(candidate[position]);
+    if (byte < 0x80u) {
+      scratch_state.code_points.push_back(byte);
+      ++position;
+    } else {
+      scratch_state.code_points.push_back(decode_utf8(candidate, position));
+    }
   }
   const std::size_t length = scratch_state.code_points.size();
   if (length < program.min_length) {
     return false;
   }
-  scratch_state.seen.assign(program.code.size(), 0);
+  std::uint32_t stamp = scratch_state.stamp;
   scratch_state.carried.clear();
-  std::uint32_t stamp = 0;
-  for (std::size_t position = 0; position <= length; ++position) {
+  for (position = 0; position <= length; ++position) {
     if (stamp == 0xFFFFFFFFu) {
-      scratch_state.seen.assign(program.code.size(), 0);
+      for (std::size_t index = 0; index < scratch_state.seen.size(); ++index) {
+        scratch_state.seen[index] = 0;
+      }
       stamp = 0;
     }
     ++stamp;
-    scratch_state.consuming.clear();
-    Expander expander(program, scratch_state, stamp, position);
+    scratch_state.stamp = stamp;
+    scratch_state.next_carried.clear();
+    const bool has_next = position < length;
+    const std::uint32_t next_code_point = has_next ? scratch_state.code_points[position] : 0;
+    Expander expander(program, scratch_state, stamp, position, has_next, next_code_point);
     for (const std::uint32_t index : scratch_state.carried) {
       expander.add(index);
+      if (expander.matched()) {
+        return true;
+      }
     }
     if (!program.start_anchored || position == 0) {
       expander.add(0);
@@ -202,16 +285,10 @@ bool regex_search_impl(const RegexProgram& program, std::string_view candidate) 
     if (expander.matched()) {
       return true;
     }
-    if (position == length) {
+    if (!has_next) {
       break;
     }
-    const std::uint32_t code_point = scratch_state.code_points[position];
-    scratch_state.carried.clear();
-    for (const std::uint32_t index : scratch_state.consuming) {
-      if (accepts(program, program.code[index], code_point)) {
-        scratch_state.carried.push_back(index + 1);
-      }
-    }
+    scratch_state.carried.swap(scratch_state.next_carried);
     if (scratch_state.carried.empty() && program.start_anchored) {
       return false;
     }
