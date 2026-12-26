@@ -21,6 +21,7 @@
  */
 
 #include <memory>
+#include <oascpp/detail/small_vector.hpp>
 #include <oascpp/json_pointer.hpp>
 #include <oascpp/regex/detail/compiled_table.hpp>
 #include <string>
@@ -121,25 +122,62 @@ std::string SchemaCompiler::source_path(std::uint32_t doc_index, std::uint32_t s
   const std::vector<SourceLocation>& locations = source_locations_[doc_index];
   const ParsedDocument& document = schema_.document_at(doc_index);
 
-  std::vector<std::string> tokens;
+  struct PathToken {
+    std::string_view key;
+    std::size_t index = 0;
+    bool is_index = false;
+  };
+  // Realistic schema paths have only a handful of segments; keeping them on the
+  // stack avoids two vector growth allocations per compiled schema node.
+  oascpp::detail::SmallVector<PathToken, 16> tokens;
   while (source < locations.size()) {
     const SourceLocation& location = locations[source];
     if (location.parent == no_schema) {
       break;
     }
     const ValueView parent(&document, location.parent);
+    PathToken token;
     if (parent.is_object()) {
-      tokens.emplace_back(ValueView(&document, source).key());
+      token.key = ValueView(&document, source).key();
     } else {
-      tokens.push_back(std::to_string(location.position));
+      token.index = location.position;
+      token.is_index = true;
     }
+    tokens.push_back(token);
     source = location.parent;
   }
 
+  std::size_t reserve_length = tokens.size();
+  for (const PathToken& token : tokens) {
+    if (!token.is_index) {
+      reserve_length += token.key.size();
+    } else {
+      std::size_t value = token.index;
+      do {
+        ++reserve_length;
+        value /= 10;
+      } while (value != 0);
+    }
+  }
   std::string path;
-  for (auto token = tokens.rbegin(); token != tokens.rend(); ++token) {
+  path.reserve(reserve_length);
+  for (std::size_t i = tokens.size(); i > 0; --i) {
+    const PathToken& token = tokens[i - 1];
     path.push_back('/');
-    append_escaped_pointer_token(path, *token);
+    if (!token.is_index) {
+      append_escaped_pointer_token(path, token.key);
+      continue;
+    }
+    char buffer[24];
+    std::size_t count = 0;
+    std::size_t value = token.index;
+    do {
+      buffer[count++] = static_cast<char>('0' + value % 10);
+      value /= 10;
+    } while (value != 0);
+    while (count != 0) {
+      path.push_back(buffer[--count]);
+    }
   }
   return path;
 }
