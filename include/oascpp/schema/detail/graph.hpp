@@ -12,6 +12,7 @@
 #include <oascpp/regex/detail/program.hpp>
 #include <oascpp/schema/dialect.hpp>
 #include <oascpp/value.hpp>
+#include <string_view>
 
 namespace oascpp::schema {
 
@@ -109,11 +110,28 @@ struct SchemaRun {
   std::uint32_t count = 0;
 };
 
+/** @brief Sentinel for a property that is not also listed in `required`. */
+inline constexpr std::uint32_t no_required_index = static_cast<std::uint32_t>(-1);
+
+/** @brief Maps larger than this use the compile-time open-addressing table. */
+inline constexpr std::uint32_t property_hash_threshold = 8;
+
+/** @brief 32-bit FNV-1a shared by compile-time indexing and validation-time lookup. */
+[[nodiscard]] inline std::uint32_t fnv1a_32(std::string_view text) noexcept {
+  std::uint32_t hash = 2166136261u;
+  for (const char c : text) {
+    hash ^= static_cast<unsigned char>(c);
+    hash *= 16777619u;
+  }
+  return hash;
+}
+
 struct MemberEntry {
   std::uint32_t key_off = 0;
   std::uint32_t key_len = 0;
   SchemaId schema = no_schema;
-  RegexId regex_id = invalid_regex_id;  // Used by patternProperties entries.
+  RegexId regex_id = invalid_regex_id;               // Used by patternProperties entries.
+  std::uint32_t required_index = no_required_index;  // Position in `required`, if also required.
 };
 
 struct NameEntry {
@@ -204,6 +222,8 @@ struct SchemaNode {
   std::uint32_t dynamic_anchor_len = 0;
 
   SchemaRun annotations;
+  std::uint32_t properties_hash_off = 0;
+  std::uint32_t properties_hash_mask = 0;
 };
 
 class ValidationRun;

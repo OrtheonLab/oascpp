@@ -73,7 +73,7 @@ class ValidationRun {
                                     std::size_t checkpoint, bool pattern_properties_unavailable);
   bool check_unevaluated_items(const SchemaNode& node, ValueView instance, bool record_errors, std::size_t checkpoint);
 
-  [[nodiscard]] SchemaId find_property(const SchemaRun& run, std::string_view key) const;
+  [[nodiscard]] const MemberEntry* find_property(const SchemaNode& node, std::string_view key) const noexcept;
   [[nodiscard]] static std::uint32_t find_required_index(const CompiledSchema& schema, const SchemaRun& run,
                                                          std::string_view key) noexcept;
   [[nodiscard]] bool property_has_access_flag(const SchemaNode& node, std::string_view prop_name,

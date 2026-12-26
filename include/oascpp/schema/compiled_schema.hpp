@@ -253,6 +253,8 @@ class CompiledSchema {
   std::vector<detail::SchemaResource> resources_;
   std::vector<SchemaId> subschemas_;
   std::vector<detail::MemberEntry> members_;
+  // Open-addressing table per wide property map: slot holds member index + 1, 0 is empty.
+  std::vector<std::uint32_t> property_slots_;
   std::vector<detail::NameEntry> names_;
   std::vector<detail::DependentEntry> dependents_;
   std::vector<detail::AnnotationEntry> annotation_pool_;

@@ -286,8 +286,8 @@ ErrorPath ValidationRun::make_schema_path(std::string_view pointer) {
  *  2. $ref / $dynamicRef before everything else, because a draft4/OpenAPI 3.0
  *     $ref replaces its siblings and returns early (`ref_siblings_apply` false);
  *  3. the type gate, which can stop the family checks immediately;
- *  4. number/string/array/object/composition, each of which no-ops when the
- *     instance type does not match, so all four can be called unconditionally;
+ *  4. number/string/array/object/composition/values, guarded by a keyword mask
+ *     so nodes without a family's keywords skip the cross-TU call entirely;
  *  5. unevaluated* last, since it reads the annotation log this node just built.
  */
 bool ValidationRun::check_node(const SchemaNode& node, ValueView instance, bool record_errors) {
@@ -317,16 +317,51 @@ bool ValidationRun::check_node(const SchemaNode& node, ValueView instance, bool 
     return false;
   }
 
-  ok = check_number(node, instance, record_errors) && ok;
-  ok = check_string(node, instance, record_errors) && ok;
-  ok = check_array(node, instance, record_errors) && ok;
+  // Mask guards save the cross-TU call for keyword families a node never uses;
+  // ordinary nodes typically enable only one or two of them.
+  constexpr std::uint64_t number_mask =
+      keyword_bit(Keyword::multiple_of) | keyword_bit(Keyword::maximum) | keyword_bit(Keyword::exclusive_maximum) |
+      keyword_bit(Keyword::minimum) | keyword_bit(Keyword::exclusive_minimum) | keyword_bit(Keyword::format);
+  constexpr std::uint64_t string_mask = keyword_bit(Keyword::max_length) | keyword_bit(Keyword::min_length) |
+                                        keyword_bit(Keyword::pattern) | keyword_bit(Keyword::format);
+  constexpr std::uint64_t array_mask =
+      keyword_bit(Keyword::max_items) | keyword_bit(Keyword::min_items) | keyword_bit(Keyword::unique_items) |
+      keyword_bit(Keyword::max_contains) | keyword_bit(Keyword::min_contains) | keyword_bit(Keyword::items) |
+      keyword_bit(Keyword::prefix_items) | keyword_bit(Keyword::contains);
+  constexpr std::uint64_t object_mask =
+      keyword_bit(Keyword::max_properties) | keyword_bit(Keyword::min_properties) | keyword_bit(Keyword::required) |
+      keyword_bit(Keyword::dependent_required) | keyword_bit(Keyword::dependent_schemas) |
+      keyword_bit(Keyword::properties) | keyword_bit(Keyword::pattern_properties) |
+      keyword_bit(Keyword::additional_properties) | keyword_bit(Keyword::property_names);
+  constexpr std::uint64_t composition_mask =
+      keyword_bit(Keyword::all_of) | keyword_bit(Keyword::any_of) | keyword_bit(Keyword::one_of) |
+      keyword_bit(Keyword::not_schema) | keyword_bit(Keyword::if_schema) | keyword_bit(Keyword::then_schema) |
+      keyword_bit(Keyword::else_schema);
+  constexpr std::uint64_t values_mask = keyword_bit(Keyword::enum_values) | keyword_bit(Keyword::const_value);
+  constexpr std::uint64_t unevaluated_mask =
+      keyword_bit(Keyword::unevaluated_properties) | keyword_bit(Keyword::unevaluated_items);
+  if ((node.present & number_mask) != 0) {
+    ok = check_number(node, instance, record_errors) && ok;
+  }
+  if ((node.present & string_mask) != 0) {
+    ok = check_string(node, instance, record_errors) && ok;
+  }
   bool pattern_properties_unavailable = false;
-  ok = check_object(node, instance, record_errors, pattern_properties_unavailable) && ok;
-  ok = check_composition(node, instance, record_errors) && ok;
-  ok = check_values(node, instance, record_errors) && ok;
-  // Must run last: unevaluated* needs every annotation this node's other
-  // applicators produced, including successful composition branches.
-  ok = check_unevaluated(node, instance, record_errors, node_checkpoint, pattern_properties_unavailable) && ok;
+  if ((node.present & array_mask) != 0) {
+    ok = check_array(node, instance, record_errors) && ok;
+  }
+  if ((node.present & object_mask) != 0) {
+    ok = check_object(node, instance, record_errors, pattern_properties_unavailable) && ok;
+  }
+  if ((node.present & composition_mask) != 0) {
+    ok = check_composition(node, instance, record_errors) && ok;
+  }
+  if ((node.present & values_mask) != 0) {
+    ok = check_values(node, instance, record_errors) && ok;
+  }
+  if ((node.present & unevaluated_mask) != 0) {
+    ok = check_unevaluated(node, instance, record_errors, node_checkpoint, pattern_properties_unavailable) && ok;
+  }
   return ok;
 }
 

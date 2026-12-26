@@ -350,9 +350,9 @@ bool ValidationRun::check_array(const SchemaNode& node, ValueView instance, bool
       if (matches + indeterminate >= minimum) {
         incomplete_count_ = incomplete_before + 1;
       } else {
-        add(record_errors, oascpp::schema::SchemaError::array_contains, "array contains too few matching items", {},
-            {}, has_keyword(node.present, Keyword::min_contains) ? std::string_view("minContains")
-                                                                 : std::string_view("contains"));
+        add(record_errors, oascpp::schema::SchemaError::array_contains, "array contains too few matching items", {}, {},
+            has_keyword(node.present, Keyword::min_contains) ? std::string_view("minContains")
+                                                             : std::string_view("contains"));
         ok = false;
       }
     }

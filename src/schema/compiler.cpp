@@ -266,6 +266,49 @@ void SchemaCompiler::fill_node(SchemaNode& node, ValueView view) {
   read_string_keywords(node, view);
   read_array_keywords(node, view);
   read_object_keywords(node, view);
+  // Precompute validation-time indexes once per node. Both `properties` and
+  // `required` are sorted by compile_member_map / compile_name_run, so this
+  // avoids repeating the same searches for every validated instance.
+  if (!failed_ && has_keyword(node.present, Keyword::properties) && node.properties.count > 0) {
+    const std::uint32_t off = node.properties.off;
+    if (has_keyword(node.present, Keyword::required) && node.required.count > 0) {
+      for (std::uint32_t i = 0; i < node.properties.count; ++i) {
+        const std::string_view key = schema_.key(schema_.members_[off + i]);
+        std::uint32_t low = 0;
+        std::uint32_t high = node.required.count;
+        while (low < high) {
+          const std::uint32_t mid = low + (high - low) / 2;
+          const std::string_view entry_name = schema_.name(schema_.name_at(node.required, mid));
+          if (entry_name == key) {
+            schema_.members_[off + i].required_index = mid;
+            break;
+          }
+          if (entry_name < key) {
+            low = mid + 1;
+          } else {
+            high = mid;
+          }
+        }
+      }
+    }
+    if (node.properties.count > detail::property_hash_threshold) {
+      std::uint32_t slots = detail::property_hash_threshold * 2;
+      while (slots < node.properties.count * 2) {
+        slots <<= 1;
+      }
+      node.properties_hash_off = static_cast<std::uint32_t>(schema_.property_slots_.size());
+      node.properties_hash_mask = slots - 1;
+      schema_.property_slots_.resize(schema_.property_slots_.size() + slots, 0);
+      for (std::uint32_t i = 0; i < node.properties.count; ++i) {
+        const std::uint32_t hash = detail::fnv1a_32(schema_.key(schema_.members_[off + i]));
+        std::uint32_t slot = hash & node.properties_hash_mask;
+        while (schema_.property_slots_[node.properties_hash_off + slot] != 0) {
+          slot = (slot + 1) & node.properties_hash_mask;
+        }
+        schema_.property_slots_[node.properties_hash_off + slot] = i + 1;
+      }
+    }
+  }
   read_composition(node, view);
   read_value_keywords(node, view);
   read_metadata(node, view);

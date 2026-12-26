@@ -112,11 +112,13 @@ class CompiledEcma262RegexTable {
   return CompiledEcma262RegexTable(patterns).into_evaluator(std::move(fallback));
 }
 
-/** @brief Returns ValidationOptions with the ECMA-262 engine and strict format assertions. */
+/**
+ * @brief Returns ValidationOptions with the ECMA-262 engine and strict format assertions.
+ * @note Does not set per-call pattern callbacks; schemas using `pattern` reuse the
+ *       ECMA-262 table compiled with the schema instead of recompiling per match.
+ */
 [[nodiscard]] inline ValidationOptions make_ecma_262_validation_options() {
   ValidationOptions options;
-  options.pattern_matcher = make_ecma_262_regex_matcher();
-  options.pattern_evaluator = make_ecma_262_regex_evaluator();
   options.format_evaluator = make_default_format_evaluator(regex::is_valid_ecma_262);
   options.format_assertion = true;
   return options;

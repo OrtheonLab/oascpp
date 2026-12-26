@@ -148,18 +148,35 @@ std::string format_type_mask(std::uint8_t types) {
   return out;
 }
 
-[[nodiscard]] SchemaId ValidationRun::find_property(const SchemaRun& run, std::string_view key) const {
-  // The compiler sorts `properties` with more than one entry; a linear scan
-  // is cheaper for small maps and avoids the binary-search branch there.
-  if (run.count <= 8) {
+[[nodiscard]] const MemberEntry* ValidationRun::find_property(const SchemaNode& node,
+                                                              std::string_view key) const noexcept {
+  const SchemaRun& run = node.properties;
+  if (node.properties_hash_mask != 0) {
+    const std::uint32_t hash = fnv1a_32(key);
+    std::uint32_t slot = hash & node.properties_hash_mask;
+    for (;;) {
+      const std::uint32_t stored = schema_.property_slots_[node.properties_hash_off + slot];
+      if (stored == 0) {
+        return nullptr;
+      }
+      const MemberEntry& entry = schema_.member_at(run, stored - 1);
+      if (schema_.key(entry) == key) {
+        return &entry;
+      }
+      slot = (slot + 1) & node.properties_hash_mask;
+    }
+  }
+  if (run.count <= property_hash_threshold) {
     for (std::uint32_t index = 0; index < run.count; ++index) {
       const MemberEntry& entry = schema_.member_at(run, index);
       if (schema_.key(entry) == key) {
-        return entry.schema;
+        return &entry;
       }
     }
-    return no_schema;
+    return nullptr;
   }
+  // Fallback for a wide map without a precomputed hash table (the compiler
+  // always builds one, but keep lookup total for hand-built/future nodes).
   std::uint32_t low = 0;
   std::uint32_t high = run.count;
   while (low < high) {
@@ -167,7 +184,7 @@ std::string format_type_mask(std::uint8_t types) {
     const MemberEntry& entry = schema_.member_at(run, mid);
     const std::string_view entry_key = schema_.key(entry);
     if (entry_key == key) {
-      return entry.schema;
+      return &entry;
     }
     if (entry_key < key) {
       low = mid + 1;
@@ -175,7 +192,7 @@ std::string format_type_mask(std::uint8_t types) {
       high = mid;
     }
   }
-  return no_schema;
+  return nullptr;
 }
 
 bool ValidationRun::check_member(SchemaId id, ValueView value, std::string_view name, bool record_errors) {
