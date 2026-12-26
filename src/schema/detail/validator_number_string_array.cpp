@@ -126,12 +126,16 @@ std::uint64_t hash_value(ValueView v, std::size_t depth) noexcept {
 // probing short, so 32 slots hold up to 16 items without a heap allocation.
 constexpr std::size_t kInlineUniqueSlots = 32;
 
+constexpr std::size_t kEmptyUniqueSlot = static_cast<std::size_t>(-1);
+
 struct UniqueItemSlot {
-  ValueView value;
   // Cached hash lets the probe skip deep_equal on hash mismatches; only equal
   // hashes pay for structural comparison (including JSON number normalization).
   std::uint64_t hash = 0;
-  bool occupied = false;
+  // Element position within the array; kEmptyUniqueSlot marks a free slot.
+  // Storing the position instead of a 16-byte ValueView keeps each slot at 16
+  // bytes, halving the heap table footprint for large arrays.
+  std::size_t item_index = kEmptyUniqueSlot;
 };
 
 // Returns true when the array contains a duplicate.
@@ -154,7 +158,7 @@ bool has_duplicate_array_items(ValueView instance) {
     return deep_equal(instance.at(0), instance.at(1));
   }
 
-  UniqueItemSlot inline_slots[kInlineUniqueSlots] = {};
+  UniqueItemSlot inline_slots[kInlineUniqueSlots];
   std::vector<UniqueItemSlot> heap_slots;
   UniqueItemSlot* slots = inline_slots;
   std::size_t capacity = kInlineUniqueSlots;
@@ -174,15 +178,15 @@ bool has_duplicate_array_items(ValueView instance) {
     std::size_t position = static_cast<std::size_t>(hash) & mask;
     // Open addressing with linear probing; the capacity invariant guarantees
     // at least one free slot, so the loop always terminates.
-    while (slots[position].occupied) {
-      if (slots[position].hash == hash && deep_equal(slots[position].value, item)) {
+    while (slots[position].item_index != kEmptyUniqueSlot) {
+      if (slots[position].hash == hash &&
+          deep_equal(instance.at(slots[position].item_index), item)) {
         return true;
       }
       position = (position + 1) & mask;
     }
-    slots[position].value = item;
+    slots[position].item_index = index;
     slots[position].hash = hash;
-    slots[position].occupied = true;
   }
   return false;
 }
