@@ -129,6 +129,9 @@ void BM_ValidateArrayItems(benchmark::State& state) {
   }
 }
 
+// Distinct integers are the worst case for uniqueItems: no duplicate exits
+// early, so the full table build is measured. Args span the 16/17 inline-to-heap
+// boundary and the old pairwise cutoff.
 void BM_ValidateArrayUniqueItems(benchmark::State& state) {
   const auto count = static_cast<int>(state.range(0));
   DocumentBuilder sb;
@@ -147,6 +150,35 @@ void BM_ValidateArrayUniqueItems(benchmark::State& state) {
   }
   const auto instance = ib.finish();
   require(compiled.value().validate(instance.root()).ok(), "validate uniqueItems instance");
+
+  const auto root_view = instance.root();
+  for (auto _ : state) {
+    auto result = compiled.value().validate(root_view);
+    benchmark::DoNotOptimize(result);
+  }
+}
+
+// The last element duplicates the first, exercising the detection/error path
+// after the table has been built across both inline and heap-backed sizes.
+void BM_ValidateArrayUniqueItemsLateDuplicate(benchmark::State& state) {
+  const auto count = static_cast<int>(state.range(0));
+  DocumentBuilder sb;
+  const auto schema_root = sb.make_object();
+  sb.append_member(schema_root, "type", sb.make_string("array"));
+  sb.append_member(schema_root, "uniqueItems", sb.make_boolean(true));
+  const auto item = add_type(sb, "integer");
+  sb.append_member(schema_root, "items", item);
+  auto compiled = Schema::compile(sb.finish());
+  require(compiled.has_value(), "compile uniqueItems schema");
+
+  DocumentBuilder ib;
+  const auto instance_root = ib.make_array();
+  for (int i = 0; i < count - 1; ++i) {
+    ib.append(instance_root, ib.make_integer(i));
+  }
+  ib.append(instance_root, ib.make_integer(0));
+  const auto instance = ib.finish();
+  require(!compiled.value().validate(instance.root()).ok(), "detect trailing duplicate");
 
   const auto root_view = instance.root();
   for (auto _ : state) {
@@ -435,7 +467,8 @@ void BM_DecodeLargeArray(benchmark::State& state) {
 
 BENCHMARK(BM_CompileSchemaProperties)->Arg(4)->Arg(32)->Arg(128);
 BENCHMARK(BM_ValidateArrayItems)->Arg(16)->Arg(64)->Arg(256);
-BENCHMARK(BM_ValidateArrayUniqueItems)->Arg(16)->Arg(64)->Arg(256);
+BENCHMARK(BM_ValidateArrayUniqueItems)->Arg(2)->Arg(4)->Arg(8)->Arg(16)->Arg(17)->Arg(32)->Arg(64)->Arg(256);
+BENCHMARK(BM_ValidateArrayUniqueItemsLateDuplicate)->Arg(16)->Arg(64)->Arg(256);
 BENCHMARK(BM_ValidateRecursiveTree)->Arg(3)->Arg(5)->Arg(7);
 BENCHMARK(BM_ValidateEnumLookup)->Arg(8)->Arg(32)->Arg(128);
 BENCHMARK(BM_ValidateFormatFields);

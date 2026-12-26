@@ -7,11 +7,12 @@
  * filtering. That keeps the applicator order in one place instead of duplicating
  * a type switch at every call site.
  *
- * Two choices are deliberate. uniqueItems uses pairwise comparison for small
- * arrays (<= 16 items, zero heap allocations) and switches to a canonical
- * structural hash table for larger arrays, normalizing numbers so cross-type
+ * Two choices are deliberate. uniqueItems uses a canonical structural hash
+ * table with 32 inline slots (zero heap allocations up to 16 items) and one
+ * heap allocation for larger arrays, normalizing numbers so cross-type
  * equality (1 == 1.0, -0.0 == 0) hashes identically and resolving collisions
- * via deep_equal. `format` is asserted only when the caller asks for
+ * via deep_equal. Two-element arrays skip the table for one direct comparison.
+ * `format` is asserted only when the caller asks for
  * it or the resource enables the assertion vocabulary; otherwise it is an
  * annotation, and a missing checker marks the run incomplete rather than passing.
  */
@@ -23,7 +24,6 @@
 #include <cstring>
 #include <functional>
 #include <limits>
-#include <unordered_set>
 #include <vector>
 
 #include "validation_run.hpp"
@@ -122,13 +122,70 @@ std::uint64_t hash_value(ValueView v, std::size_t depth) noexcept {
   return 0;
 }
 
-struct UniqueItemHash {
-  std::size_t operator()(const ValueView& v) const noexcept { return static_cast<std::size_t>(hash_value(v, 0)); }
+// Power-of-two inline table for uniqueItems. A 50% load factor keeps linear
+// probing short, so 32 slots hold up to 16 items without a heap allocation.
+constexpr std::size_t kInlineUniqueSlots = 32;
+
+struct UniqueItemSlot {
+  ValueView value;
+  // Cached hash lets the probe skip deep_equal on hash mismatches; only equal
+  // hashes pay for structural comparison (including JSON number normalization).
+  std::uint64_t hash = 0;
+  bool occupied = false;
 };
 
-struct UniqueItemEqual {
-  bool operator()(const ValueView& lhs, const ValueView& rhs) const noexcept { return deep_equal(lhs, rhs); }
-};
+// Returns true when the array contains a duplicate.
+//
+// Design notes:
+// - Pairwise deep_equal is only worthwhile at 2 items. Measurements show it
+//   already loses to hashing around 3 items (120 comparisons at 16 items), so
+//   the old <= 16 pairwise threshold caused a 16/17 performance cliff.
+// - The table is a local object rather than a ValidationRun scratch buffer:
+//   nested arrays with uniqueItems recurse while the outer table is still live.
+// - Up to 16 items use the inline slots (zero allocations, matching the old
+//   small-array guarantee). Larger arrays allocate one power-of-two table at
+//   >= 2x the item count, replacing std::unordered_set's n+1 allocations.
+// - hash_number canonicalizes numbers (1 == 1.0, -0.0 == 0), so a real hash
+//   collision is resolved by deep_equal without changing JSON equality.
+bool has_duplicate_array_items(ValueView instance) {
+  const std::size_t count = instance.size();
+  // Hashing a single pair costs more than one direct structural comparison.
+  if (count == 2) {
+    return deep_equal(instance.at(0), instance.at(1));
+  }
+
+  UniqueItemSlot inline_slots[kInlineUniqueSlots] = {};
+  std::vector<UniqueItemSlot> heap_slots;
+  UniqueItemSlot* slots = inline_slots;
+  std::size_t capacity = kInlineUniqueSlots;
+  if (count > kInlineUniqueSlots / 2) {
+    // Keep at least half the slots empty and a power-of-two capacity so probing
+    // wraps with a bit mask instead of a modulo.
+    while (capacity < count * 2) {
+      capacity <<= 1;
+    }
+    heap_slots.resize(capacity);
+    slots = heap_slots.data();
+  }
+  const std::size_t mask = capacity - 1;
+  for (std::size_t index = 0; index < count; ++index) {
+    const ValueView item = instance.at(index);
+    const std::uint64_t hash = hash_value(item, 0);
+    std::size_t position = static_cast<std::size_t>(hash) & mask;
+    // Open addressing with linear probing; the capacity invariant guarantees
+    // at least one free slot, so the loop always terminates.
+    while (slots[position].occupied) {
+      if (slots[position].hash == hash && deep_equal(slots[position].value, item)) {
+        return true;
+      }
+      position = (position + 1) & mask;
+    }
+    slots[position].value = item;
+    slots[position].hash = hash;
+    slots[position].occupied = true;
+  }
+  return false;
+}
 
 }  // namespace
 
@@ -275,26 +332,11 @@ bool ValidationRun::check_array(const SchemaNode& node, ValueView instance, bool
     ok = false;
   }
   if (has_keyword(node.present, Keyword::unique_items) && size > 1) {
-    if (size <= 16) {
-      for (std::size_t left = 0; left < size && ok; ++left) {
-        for (std::size_t right = left + 1; right < size; ++right) {
-          if (deep_equal(instance.at(left), instance.at(right))) {
-            add(record_errors, oascpp::schema::SchemaError::array_unique_items, "array items are not unique");
-            ok = false;
-            break;
-          }
-        }
-      }
-    } else {
-      std::unordered_set<ValueView, UniqueItemHash, UniqueItemEqual> seen;
-      seen.reserve(size);
-      for (std::size_t index = 0; index < size; ++index) {
-        if (!seen.insert(instance.at(index)).second) {
-          add(record_errors, oascpp::schema::SchemaError::array_unique_items, "array items are not unique");
-          ok = false;
-          break;
-        }
-      }
+    // Single helper: inline open-addressed table, allocation-free up to 16
+    // items and one heap allocation beyond that.
+    if (has_duplicate_array_items(instance)) {
+      add(record_errors, oascpp::schema::SchemaError::array_unique_items, "array items are not unique");
+      ok = false;
     }
   }
 
