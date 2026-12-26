@@ -1,11 +1,7 @@
 #include <benchmark/benchmark.h>
 
-#include <atomic>
-#include <cstddef>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <new>
 #include <oascpp/binding.hpp>
 #include <oascpp/document_builder.hpp>
 #include <oascpp/openapi/openapi.hpp>
@@ -13,31 +9,12 @@
 #include <oascpp/schema/schema.hpp>
 #include <string_view>
 
-namespace {
-
-std::atomic<bool> g_counting_allocs{false};
-std::atomic<std::uint64_t> g_alloc_count{0};
-std::atomic<std::uint64_t> g_alloc_bytes{0};
-
-}  // namespace
-
-void* operator new(std::size_t size) {
-  if (g_counting_allocs.load(std::memory_order_relaxed)) {
-    g_alloc_count.fetch_add(1, std::memory_order_relaxed);
-    g_alloc_bytes.fetch_add(static_cast<std::uint64_t>(size), std::memory_order_relaxed);
-  }
-  void* ptr = std::malloc(size == 0 ? 1 : size);
-  if (ptr == nullptr) {
-    throw std::bad_alloc();
-  }
-  return ptr;
-}
-
-void operator delete(void* ptr) noexcept { std::free(ptr); }
-
-void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
+#include "allocation_counter.hpp"
 
 namespace {
+
+using oascpp_bench::AllocScope;
+using oascpp_bench::run_counted;
 
 struct BenchAddress {
   int zip = 0;
@@ -265,21 +242,6 @@ oascpp::ParsedDocument build_openapi_doc() {
   return b.finish();
 }
 
-struct AllocScope {
-  explicit AllocScope(benchmark::State& state) : state_(state) {
-    g_alloc_count.store(0, std::memory_order_relaxed);
-    g_alloc_bytes.store(0, std::memory_order_relaxed);
-    g_counting_allocs.store(true, std::memory_order_relaxed);
-  }
-  ~AllocScope() {
-    g_counting_allocs.store(false, std::memory_order_relaxed);
-    const double iters = state_.iterations() > 0 ? static_cast<double>(state_.iterations()) : 1.0;
-    state_.counters["allocs/op"] = static_cast<double>(g_alloc_count.load(std::memory_order_relaxed)) / iters;
-    state_.counters["bytes/op"] = static_cast<double>(g_alloc_bytes.load(std::memory_order_relaxed)) / iters;
-  }
-  benchmark::State& state_;
-};
-
 void require(bool condition, const char* what) {
   if (!condition) {
     std::fprintf(stderr, "Benchmark setup check failed: %s\n", what);
@@ -455,49 +417,19 @@ void BM_OpenApiDecodeRequestStatic(benchmark::State& state) {
 void BM_ValidatePatternUncompiled(benchmark::State& state) {
   const auto& f = fixtures();
   const auto root = f.pattern_instance.root();
-  const bool count_allocs = (state.threads() == 1);
-  if (count_allocs) {
-    g_alloc_count.store(0, std::memory_order_relaxed);
-    g_alloc_bytes.store(0, std::memory_order_relaxed);
-    g_counting_allocs.store(true, std::memory_order_relaxed);
-  }
-  for (auto _ : state) {
-    auto res = f.pattern_schema.validate(root, f.pattern_uncompiled_opts);
-    benchmark::DoNotOptimize(res);
-  }
-  if (count_allocs) {
-    g_counting_allocs.store(false, std::memory_order_relaxed);
-    const double iters = state.iterations() > 0 ? static_cast<double>(state.iterations()) : 1.0;
-    state.counters["allocs/op"] = static_cast<double>(g_alloc_count.load(std::memory_order_relaxed)) / iters;
-    state.counters["bytes/op"] = static_cast<double>(g_alloc_bytes.load(std::memory_order_relaxed)) / iters;
-  }
+  run_counted(state, [&] { benchmark::DoNotOptimize(f.pattern_schema.validate(root, f.pattern_uncompiled_opts)); });
 }
 
 void BM_ValidatePatternPrecompiled(benchmark::State& state) {
   const auto& f = fixtures();
   const auto root = f.pattern_instance.root();
-  const bool count_allocs = (state.threads() == 1);
-  if (count_allocs) {
-    g_alloc_count.store(0, std::memory_order_relaxed);
-    g_alloc_bytes.store(0, std::memory_order_relaxed);
-    g_counting_allocs.store(true, std::memory_order_relaxed);
-  }
-  for (auto _ : state) {
-    auto res = f.pattern_schema.validate(root, f.pattern_precompiled_opts);
-    benchmark::DoNotOptimize(res);
-  }
-  if (count_allocs) {
-    g_counting_allocs.store(false, std::memory_order_relaxed);
-    const double iters = state.iterations() > 0 ? static_cast<double>(state.iterations()) : 1.0;
-    state.counters["allocs/op"] = static_cast<double>(g_alloc_count.load(std::memory_order_relaxed)) / iters;
-    state.counters["bytes/op"] = static_cast<double>(g_alloc_bytes.load(std::memory_order_relaxed)) / iters;
-  }
+  run_counted(state, [&] { benchmark::DoNotOptimize(f.pattern_schema.validate(root, f.pattern_precompiled_opts)); });
 }
 
 BENCHMARK(BM_ValidateSmallObject);
 BENCHMARK(BM_Validate32PropsObject);
-BENCHMARK(BM_ValidatePatternUncompiled)->Threads(1)->Threads(4);
-BENCHMARK(BM_ValidatePatternPrecompiled)->Threads(1)->Threads(4);
+BENCHMARK(BM_ValidatePatternUncompiled)->Threads(1)->Threads(4)->UseRealTime();
+BENCHMARK(BM_ValidatePatternPrecompiled)->Threads(1)->Threads(4)->UseRealTime();
 BENCHMARK(BM_DecodeDynamicBindings);
 BENCHMARK(BM_DecodeStaticBindings);
 BENCHMARK(BM_OpenApiDecodeRequestDynamic);

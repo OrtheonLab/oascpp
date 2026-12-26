@@ -1,11 +1,10 @@
 #include <benchmark/benchmark.h>
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <new>
+#include <optional>
 #include <oascpp/document_builder.hpp>
 #include <oascpp/regex/ecma_262.hpp>
 #include <oascpp/regex/std.hpp>
@@ -18,35 +17,13 @@
 #include <utility>
 #include <vector>
 
+#include "allocation_counter.hpp"
+
 // Standalone regex benchmark: the ECMA-262 linear-time engine against std::regex, split by
 // the costs that decide a default matcher -- compile, match, and whole-schema validation --
 // plus the two shapes where the engines differ in kind rather than degree: catastrophic
 // backtracking and Unicode property classes. Rows name the engine, the compile strategy
 // (table vs per-call) and the pattern count, so numbers from different rows stay comparable.
-
-namespace {
-
-std::atomic<bool> g_counting_allocs{false};
-std::atomic<std::uint64_t> g_alloc_count{0};
-std::atomic<std::uint64_t> g_alloc_bytes{0};
-
-}  // namespace
-
-void* operator new(std::size_t size) {
-  if (g_counting_allocs.load(std::memory_order_relaxed)) {
-    g_alloc_count.fetch_add(1, std::memory_order_relaxed);
-    g_alloc_bytes.fetch_add(size, std::memory_order_relaxed);
-  }
-  void* p = std::malloc(size == 0 ? 1 : size);
-  if (p == nullptr) {
-    throw std::bad_alloc();
-  }
-  return p;
-}
-
-void operator delete(void* p) noexcept { std::free(p); }
-
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -57,40 +34,8 @@ void require(bool condition, const char* what) {
   }
 }
 
-struct AllocScope {
-  explicit AllocScope(benchmark::State& state) : state_(state) {
-    g_alloc_count.store(0, std::memory_order_relaxed);
-    g_alloc_bytes.store(0, std::memory_order_relaxed);
-    g_counting_allocs.store(true, std::memory_order_relaxed);
-  }
-  AllocScope(const AllocScope&) = delete;
-  AllocScope& operator=(const AllocScope&) = delete;
-  ~AllocScope() {
-    g_counting_allocs.store(false, std::memory_order_relaxed);
-    const auto count = g_alloc_count.load(std::memory_order_relaxed);
-    const auto bytes = g_alloc_bytes.load(std::memory_order_relaxed);
-    const auto iterations = static_cast<double>(state_.iterations());
-    state_.counters["allocs/op"] = static_cast<double>(count) / iterations;
-    state_.counters["bytes/op"] = static_cast<double>(bytes) / iterations;
-  }
-  benchmark::State& state_;
-};
-
-// Allocation counters are process-wide, so a multithreaded row only reports the top-level
-// benchmark counters and skips allocs/op instead of publishing a number that means nothing.
-template <typename Body>
-void run_counted(benchmark::State& state, Body&& body) {
-  std::optional<AllocScope> scope;
-  if (state.threads() == 1) {
-    scope.emplace(state);
-  }
-  for (auto _ : state) {
-    body();
-  }
-  if (scope.has_value()) {
-    scope.reset();
-  }
-}
+using oascpp_bench::AllocScope;
+using oascpp_bench::run_counted;
 
 std::uint32_t add_string_schema(oascpp::DocumentBuilder& b, const char* pattern) {
   const auto node = b.make_object();
@@ -400,10 +345,12 @@ struct ThreadedRegistrar {
     for (int threads : {1, 2, 4, 8}) {
       benchmark::RegisterBenchmark("BM_ValidateStdPrecompiledThreads", BM_ValidateStdPrecompiled)
           ->Threads(threads)
-          ->Arg(threads);
+          ->Arg(threads)
+          ->UseRealTime();
       benchmark::RegisterBenchmark("BM_ValidateEcma262PrecompiledThreads", BM_ValidateEcma262Precompiled)
           ->Threads(threads)
-          ->Arg(threads);
+          ->Arg(threads)
+          ->UseRealTime();
     }
   }
 };
