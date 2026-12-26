@@ -283,6 +283,22 @@ Result<Document> OpenApiCompiler::compile() {
     }
   }
 
+  // Size the document vectors from the source maps once. Each path contributes
+  // at least one operation in typical descriptions, so using the combined map
+  // size as an operation hint avoids repeated vector growth without excessive
+  // over-allocation when a path has several operations.
+  const std::size_t path_count = paths_val.valid() && paths_val.is_object() ? paths_val.size() : 0;
+  const std::size_t webhook_count = webhooks_val.valid() && webhooks_val.is_object() ? webhooks_val.size() : 0;
+  if (path_count != 0) {
+    doc_.paths_.reserve(path_count);
+  }
+  if (webhook_count != 0) {
+    doc_.webhooks_.reserve(webhook_count);
+  }
+  if (path_count + webhook_count != 0) {
+    doc_.operations_.reserve(path_count + webhook_count);
+  }
+
   // Register component schemas before path-related schemas: every entry shares
   // one memoised graph, so inline $refs can reuse those component nodes, and
   // find_schema() can answer before any path is lowered.
