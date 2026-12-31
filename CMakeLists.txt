@@ -85,7 +85,7 @@ option(OASCPP_BUILD_FUZZERS "Build the libFuzzer harnesses" OFF)
 
 set(OASCPP_CONFORMANCE_SUITE_DIR "" CACHE PATH "Optional local path to JSON-Schema-Test-Suite")
 
-if(OASCPP_BUILD_TESTS OR OASCPP_BUILD_EXAMPLES OR OASCPP_BUILD_FUZZERS)
+if(OASCPP_BUILD_TESTS OR OASCPP_BUILD_EXAMPLES OR OASCPP_BUILD_FUZZERS OR OASCPP_BUILD_BENCHMARKS)
   include(cmake/oascpp-optional-dependencies.cmake)
   oascpp_resolve_optional_dependencies()
 endif()

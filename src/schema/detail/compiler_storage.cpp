@@ -94,6 +94,7 @@ namespace oascpp::schema {
     return run;
   }
   std::vector<MemberEntry> entries;
+  entries.reserve(object.size());
   for (const ValueView member : object) {
     MemberEntry entry;
     append_text(entry.key_off, entry.key_len, member.key());
@@ -128,6 +129,7 @@ namespace oascpp::schema {
     return run;
   }
   std::vector<DependentEntry> entries;
+  entries.reserve(object.size());
   for (const ValueView member : object) {
     const SchemaRun names = compile_name_run(member, keyword);
     if (failed_) {
@@ -154,6 +156,7 @@ namespace oascpp::schema {
     return run;
   }
   std::vector<DependentEntry> entries;
+  entries.reserve(object.size());
   for (const ValueView member : object) {
     const SchemaId id = compile_schema(member);
     if (failed_) {

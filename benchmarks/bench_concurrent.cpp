@@ -3,9 +3,11 @@
 // compiled-regex matching. Every fixture is built once and then shared by all
 // threads, which is the intended deployment model for oascpp.
 //
-// Rows are registered for 1, 2, 4, and 8 threads. Google Benchmark reports
-// per-iteration wall time and items/s; compare items/s across the thread
-// counts to see how the shared fixtures scale.
+// Rows are registered for 1, 2, 4, and 8 threads. UseRealTime() makes every
+// row report wall-clock time rather than accumulated CPU time so thread counts
+// stay comparable. Google Benchmark does not pin threads; on heterogeneous CPUs
+// (e.g. Apple M2 4P+4E) the 8-thread rows are noisier than 1/2/4 and should be
+// read with a larger min_time / repetitions window.
 
 #include <benchmark/benchmark.h>
 
@@ -411,22 +413,28 @@ struct ConcurrentRegistrar {
     for (int threads : {1, 2, 4, 8}) {
       benchmark::RegisterBenchmark("BM_ConcurrentValidateValid", BM_ConcurrentValidateValid)
           ->Threads(threads)
-          ->Arg(threads);
+          ->Arg(threads)
+          ->UseRealTime();
       benchmark::RegisterBenchmark("BM_ConcurrentValidateInvalid", BM_ConcurrentValidateInvalid)
           ->Threads(threads)
-          ->Arg(threads);
+          ->Arg(threads)
+          ->UseRealTime();
       benchmark::RegisterBenchmark("BM_ConcurrentDecodeStatic", BM_ConcurrentDecodeStatic)
           ->Threads(threads)
-          ->Arg(threads);
+          ->Arg(threads)
+          ->UseRealTime();
       benchmark::RegisterBenchmark("BM_ConcurrentDecodeRuntime", BM_ConcurrentDecodeRuntime)
           ->Threads(threads)
-          ->Arg(threads);
+          ->Arg(threads)
+          ->UseRealTime();
       benchmark::RegisterBenchmark("BM_ConcurrentOpenApiDecode", BM_ConcurrentOpenApiDecode)
           ->Threads(threads)
-          ->Arg(threads);
+          ->Arg(threads)
+          ->UseRealTime();
       benchmark::RegisterBenchmark("BM_ConcurrentPatternMatch", BM_ConcurrentPatternMatch)
           ->Threads(threads)
-          ->Arg(threads);
+          ->Arg(threads)
+          ->UseRealTime();
     }
   }
 };

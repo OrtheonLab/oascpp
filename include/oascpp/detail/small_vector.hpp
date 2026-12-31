@@ -122,6 +122,36 @@ class SmallVector {
     }
   }
 
+  void resize(std::size_t new_size) {
+    if (new_size < size_) {
+      while (size_ > new_size) {
+        pop_back();
+      }
+      return;
+    }
+    while (size_ < new_size) {
+      push_back(T{});
+    }
+  }
+
+  // Moves the contents into a std::vector, reusing heap storage when promoted.
+  [[nodiscard]] std::vector<T> release_to_vector() {
+    if (on_heap_) {
+      std::vector<T> out = std::move(heap_);
+      heap_.clear();
+      size_ = 0;
+      on_heap_ = false;
+      return out;
+    }
+    std::vector<T> out;
+    out.reserve(size_);
+    for (std::size_t i = 0; i < size_; ++i) {
+      out.push_back(std::move(inline_[i]));
+    }
+    size_ = 0;
+    return out;
+  }
+
   [[nodiscard]] bool empty() const noexcept { return size_ == 0; }
   [[nodiscard]] std::size_t size() const noexcept { return size_; }
 

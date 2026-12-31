@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <oascpp/detail/small_vector.hpp>
 #include <oascpp/regex/detail/compiler.hpp>
 #include <oascpp/regex/detail/unicode_properties.hpp>
 #include <string_view>
@@ -40,12 +41,23 @@ enum class NodeKind : std::uint8_t {
   repeat,
 };
 
+using ChildList = oascpp::detail::SmallVector<std::uint32_t, 2>;
+
+/**
+ * @brief One syntax-tree node.
+ *
+ * Children live in a shared flat pool owned by the compiler, addressed by
+ * (child_offset, child_count). Keeping just those two integers in the node
+ * shrinks it to 24 bytes and avoids a separate allocation per concat or
+ * alternate node.
+ */
 struct Node {
   NodeKind kind = NodeKind::empty;
   std::uint32_t value = 0;
   std::uint32_t min_repeat = 0;
   std::uint32_t max_repeat = 0;
-  std::vector<std::uint32_t> children;
+  std::uint32_t child_offset = 0;
+  std::uint32_t child_count = 0;
 };
 
 /** @brief True for the ASCII digits. */
@@ -209,8 +221,9 @@ void append_digit(RegexClass& character_class) { character_class.ranges.push_bac
  */
 class Parser {
  public:
-  Parser(std::string_view pattern, std::vector<Node>& nodes, std::vector<RegexClass>& classes)
-      : pattern_(pattern), nodes_(nodes), classes_(classes) {}
+  Parser(std::string_view pattern, std::vector<Node>& nodes, std::vector<std::uint32_t>& children,
+         std::vector<RegexClass>& classes)
+      : pattern_(pattern), nodes_(nodes), children_(children), classes_(classes) {}
 
   bool parse(std::uint32_t& root) {
     if (!parse_alternation(root)) {
@@ -278,14 +291,18 @@ class Parser {
     return false;
   }
 
-  bool make_node(NodeKind kind, std::uint32_t& out, std::vector<std::uint32_t> children = {}) {
+  bool make_node(NodeKind kind, std::uint32_t& out, ChildList children = {}) {
     if (nodes_.size() >= max_regex_nodes) {
       return fail_unsupported(position_, "pattern exceeds the syntax-tree budget of the built-in engine");
     }
     Node node;
     node.kind = kind;
-    node.children = std::move(children);
-    nodes_.push_back(std::move(node));
+    node.child_offset = static_cast<std::uint32_t>(children_.size());
+    node.child_count = static_cast<std::uint32_t>(children.size());
+    for (const std::uint32_t child : children) {
+      children_.push_back(child);
+    }
+    nodes_.push_back(node);
     out = static_cast<std::uint32_t>(nodes_.size() - 1);
     return true;
   }
@@ -309,7 +326,7 @@ class Parser {
   }
 
   bool parse_alternation(std::uint32_t& out) {
-    std::vector<std::uint32_t> branches;
+    ChildList branches;
     std::uint32_t branch = 0;
     if (!parse_sequence(branch)) {
       return false;
@@ -323,14 +340,17 @@ class Parser {
       branches.push_back(branch);
     }
     if (branches.size() == 1) {
-      out = branches.front();
+      out = branches[0];
       return true;
     }
     // The emitter represents alternation as a binary split. Fold longer alternations
     // from right to left so every expression has the same executable shape.
     out = branches.back();
     for (std::size_t index = branches.size() - 1; index > 0; --index) {
-      if (!make_node(NodeKind::alternate, out, {branches[index - 1], out})) {
+      ChildList children;
+      children.push_back(branches[index - 1]);
+      children.push_back(out);
+      if (!make_node(NodeKind::alternate, out, std::move(children))) {
         return false;
       }
     }
@@ -338,7 +358,7 @@ class Parser {
   }
 
   bool parse_sequence(std::uint32_t& out) {
-    std::vector<std::uint32_t> terms;
+    ChildList terms;
     while (!at_end() && peek() != '|' && peek() != ')') {
       std::uint32_t atom = 0;
       bool quantifiable = false;
@@ -358,7 +378,7 @@ class Parser {
     if (terms.empty()) {
       return make_node(NodeKind::empty, out);
     } else if (terms.size() == 1) {
-      out = terms.front();
+      out = terms[0];
     }
     return terms.size() == 1 || make_node(NodeKind::concat, out, std::move(terms));
   }
@@ -930,7 +950,9 @@ class Parser {
                       (peek() == '{' && looks_like_braced_quantifier()))) {
       return fail(position_, "nothing to repeat");
     }
-    if (!make_node(NodeKind::repeat, out, {atom})) {
+    ChildList children;
+    children.push_back(atom);
+    if (!make_node(NodeKind::repeat, out, std::move(children))) {
       return false;
     }
     nodes_.back().min_repeat = minimum;
@@ -960,6 +982,7 @@ class Parser {
 
   std::string_view pattern_;
   std::vector<Node>& nodes_;
+  std::vector<std::uint32_t>& children_;
   std::vector<RegexClass>& classes_;
   std::size_t position_ = 0;
   std::size_t group_depth_ = 0;
@@ -981,17 +1004,22 @@ struct Patch {
  * emitted next, which is how a consumer appends without emitting a jump. patches are
  * the explicit slots (split and jump operands) that still need a target.
  */
+using PatchList = oascpp::detail::SmallVector<Patch, 2>;
+
 struct Fragment {
   bool empty = true;
   std::uint32_t start = 0;
-  std::vector<Patch> patches;
+  // Fragments typically have zero or one open slot; keeping a couple inline
+  // avoids heap traffic during Thompson construction.
+  PatchList patches;
   bool falls_through = false;
 };
 
 /** @brief Emits instructions for one syntax tree. */
 class Emitter {
  public:
-  Emitter(const std::vector<Node>& nodes, RegexProgram& program) : nodes_(nodes), program_(program) {}
+  Emitter(const std::vector<Node>& nodes, const std::vector<std::uint32_t>& children, RegexProgram& program)
+      : nodes_(nodes), children_(children), program_(program) {}
 
   bool emit(std::uint32_t root, Fragment& out) { return emit_node(root, out); }
 
@@ -1046,6 +1074,7 @@ class Emitter {
   }
 
   const std::vector<Node>& nodes_;
+  const std::vector<std::uint32_t>& children_;
   RegexProgram& program_;
   std::size_t compile_steps_ = 0;
   bool overflowed_ = false;
@@ -1125,7 +1154,9 @@ bool Emitter::emit_node(std::uint32_t index, Fragment& out) {
 
 bool Emitter::emit_concat(std::uint32_t index, Fragment& out) {
   Fragment result;
-  for (const std::uint32_t child : nodes_[index].children) {
+  const Node& node = nodes_[index];
+  for (std::uint32_t offset = 0; offset < node.child_count; ++offset) {
+    const std::uint32_t child = children_[node.child_offset + offset];
     Fragment piece;
     if (!emit_node(child, piece)) {
       return false;
@@ -1146,12 +1177,15 @@ bool Emitter::emit_concat(std::uint32_t index, Fragment& out) {
 }
 
 bool Emitter::emit_alternate(std::uint32_t index, Fragment& out) {
-  if (nodes_[index].children.size() != 2) {
+  const Node& node = nodes_[index];
+  if (node.child_count != 2) {
     return false;
   }
+  const std::uint32_t left_child = children_[node.child_offset];
+  const std::uint32_t right_child = children_[node.child_offset + 1];
   const std::uint32_t split = emit_insn(RegexOp::split, 0, 0, 0);
   Fragment left;
-  if (!emit_node(nodes_[index].children[0], left)) {
+  if (!emit_node(left_child, left)) {
     return false;
   }
   if (overflowed_) {
@@ -1169,7 +1203,7 @@ bool Emitter::emit_alternate(std::uint32_t index, Fragment& out) {
   // The right branch is laid out here, so the split must target it before it exists.
   program_.code[split].b = static_cast<std::uint32_t>(program_.code.size());
   Fragment right;
-  if (!emit_node(nodes_[index].children[1], right)) {
+  if (!emit_node(right_child, right)) {
     return false;
   }
   if (overflowed_) {
@@ -1255,7 +1289,7 @@ bool Emitter::emit_optional(std::uint32_t child, Fragment& out) {
 
 bool Emitter::emit_repeat(std::uint32_t index, Fragment& out) {
   const Node& node = nodes_[index];
-  const std::uint32_t child = node.children.front();
+  const std::uint32_t child = children_[node.child_offset];
   Fragment result;
   bool child_is_empty = false;
   for (std::uint32_t copy = 0; copy < node.min_repeat; ++copy) {
@@ -1315,7 +1349,8 @@ bool Emitter::emit_repeat(std::uint32_t index, Fragment& out) {
 }
 
 /** @brief Fewest code points a match of node can consume. */
-std::uint64_t minimum_length(const std::vector<Node>& nodes, std::uint32_t index) {
+std::uint64_t minimum_length(const std::vector<Node>& nodes, const std::vector<std::uint32_t>& children,
+                             std::uint32_t index) {
   constexpr std::uint64_t cap = static_cast<std::uint64_t>(max_code_point) + 1u;
   const Node& node = nodes[index];
   switch (node.kind) {
@@ -1331,21 +1366,23 @@ std::uint64_t minimum_length(const std::vector<Node>& nodes, std::uint32_t index
       return 0;
     case NodeKind::concat: {
       std::uint64_t total = 0;
-      for (const std::uint32_t child : node.children) {
-        const std::uint64_t child_length = minimum_length(nodes, child);
+      for (std::uint32_t offset = 0; offset < node.child_count; ++offset) {
+        const std::uint64_t child_length =
+            minimum_length(nodes, children, children[node.child_offset + offset]);
         total = child_length >= cap - total ? cap : total + child_length;
       }
       return total;
     }
     case NodeKind::alternate: {
       std::uint64_t minimum = 0xFFFFFFFFFFFFFFFFull;
-      for (const std::uint32_t child : node.children) {
-        minimum = std::min(minimum, minimum_length(nodes, child));
+      for (std::uint32_t offset = 0; offset < node.child_count; ++offset) {
+        minimum =
+            std::min(minimum, minimum_length(nodes, children, children[node.child_offset + offset]));
       }
       return minimum == 0xFFFFFFFFFFFFFFFFull ? 0 : minimum;
     }
     case NodeKind::repeat: {
-      const std::uint64_t child_length = minimum_length(nodes, node.children.front());
+      const std::uint64_t child_length = minimum_length(nodes, children, children[node.child_offset]);
       if (child_length == 0) {
         return 0;
       }
@@ -1367,8 +1404,11 @@ RegexCompileResult compile_regex(std::string_view pattern) {
     return result;
   }
   std::vector<Node> nodes;
+  nodes.reserve(std::min<std::size_t>(pattern.size() + 1, max_regex_nodes));
+  std::vector<std::uint32_t> children;
+  children.reserve(std::min<std::size_t>(pattern.size() + 1, max_regex_nodes));
   std::vector<RegexClass> classes;
-  Parser parser(pattern, nodes, classes);
+  Parser parser(pattern, nodes, children, classes);
   std::uint32_t root = 0;
   if (!parser.parse(root)) {
     result.status = parser.unsupported() ? RegexCompileStatus::unsupported : RegexCompileStatus::invalid;
@@ -1383,7 +1423,8 @@ RegexCompileResult compile_regex(std::string_view pattern) {
     return result;
   }
   RegexProgram program;
-  Emitter emitter(nodes, program);
+  program.code.reserve(std::min<std::size_t>(max_regex_instructions, pattern.size() + 8));
+  Emitter emitter(nodes, children, program);
   Fragment body;
   if (!emitter.emit(root, body)) {
     result.status = RegexCompileStatus::unsupported;
@@ -1401,7 +1442,7 @@ RegexCompileResult compile_regex(std::string_view pattern) {
     program.code.push_back(RegexInsn{RegexOp::match, 0, 0, 0});
   }
   program.classes = std::move(classes);
-  const std::uint64_t length = minimum_length(nodes, root);
+  const std::uint64_t length = minimum_length(nodes, children, root);
   program.min_length = static_cast<std::uint32_t>(std::min<std::uint64_t>(length, max_code_point));
   program.start_anchored = !program.code.empty() && program.code.front().op == RegexOp::assert_begin;
   program.valid = true;

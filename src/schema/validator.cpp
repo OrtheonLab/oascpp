@@ -93,7 +93,7 @@ ValidationResult ValidationRun::execute(SchemaId entry, ValueView instance) {
 EvaluationResult ValidationRun::execute_evaluate(SchemaId entry, ValueView instance) {
   EvaluationResult evaluation;
   evaluation.validation = execute(entry, instance);
-  evaluation.annotations = std::move(annotations_);
+  evaluation.annotations = annotations_.release_to_vector();
   if (options_.output_format == OutputFormat::detailed) {
     evaluation.output = build_output_tree(evaluation.validation, evaluation.annotations);
   }

@@ -14,6 +14,7 @@
  *    false failure, guessing "covered" a false pass.
  */
 
+#include <oascpp/detail/small_vector.hpp>
 #include <string_view>
 #include <vector>
 
@@ -24,12 +25,15 @@ namespace detail {
 namespace {
 
 // Collects the names an object-applicator annotation says it evaluated.
-void append_names(const Annotation& annotation, std::vector<std::string_view>& out) {
+template <class Target>
+void append_names(const Annotation& annotation, Target& out) {
   const auto* names = std::get_if<std::vector<std::string_view>>(&annotation.value.data);
   if (names == nullptr) {
     return;
   }
-  out.insert(out.end(), names->begin(), names->end());
+  for (const std::string_view name : *names) {
+    out.push_back(name);
+  }
 }
 
 }  // namespace
@@ -54,7 +58,8 @@ bool ValidationRun::check_unevaluated_properties(const SchemaNode& node, ValueVi
     return true;
   }
 
-  std::vector<std::string_view> evaluated;
+  // Up to 32 evaluated names stay on the stack; wide objects spill to the heap.
+  oascpp::detail::SmallVector<std::string_view, 32> evaluated;
   // `checkpoint` marks this node's entry in the annotation log; only
   // annotations from its own subtree may count as evaluated here. Matching is by
   // arena index rather than by location string: it is cheaper, and within one
@@ -69,7 +74,6 @@ bool ValidationRun::check_unevaluated_properties(const SchemaNode& node, ValueVi
       append_names(annotation, evaluated);
     }
   }
-
   bool ok = true;
   std::vector<std::string_view> newly_evaluated;
   for (const ValueView member : instance) {
@@ -97,7 +101,9 @@ bool ValidationRun::check_unevaluated_properties(const SchemaNode& node, ValueVi
     } else {
       ok = check_member(node.unevaluated_properties, member, name, record_errors) && ok;
     }
-    newly_evaluated.push_back(name);
+    if (collect_annotations()) {
+      newly_evaluated.push_back(name);
+    }
   }
 
   if (collect_annotations() && !newly_evaluated.empty()) {
@@ -114,7 +120,7 @@ bool ValidationRun::check_unevaluated_items(const SchemaNode& node, ValueView in
 
   bool all_evaluated = false;
   std::size_t prefix_count = 0;
-  std::vector<std::size_t> contains_indices;
+  oascpp::detail::SmallVector<std::size_t, 8> contains_indices;
   for (std::size_t index = checkpoint; index < annotations_.size(); ++index) {
     const Annotation& annotation = annotations_[index];
     if (annotation.instance_index != instance.index()) {
@@ -135,7 +141,9 @@ bool ValidationRun::check_unevaluated_items(const SchemaNode& node, ValueView in
     } else if (annotation.keyword == "contains") {
       const auto* indices = std::get_if<std::vector<std::size_t>>(&annotation.value.data);
       if (indices != nullptr) {
-        contains_indices.insert(contains_indices.end(), indices->begin(), indices->end());
+        for (const std::size_t matched : *indices) {
+          contains_indices.push_back(matched);
+        }
       }
     }
   }
